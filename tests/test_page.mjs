@@ -48,7 +48,8 @@ let next = 0;
 const waiting = new Map(), errors = [];
 socket.onmessage = (m) => {
   const d = JSON.parse(m.data);
-  if (d.id) waiting.get(d.id)(d);
+  const reply = waiting.get(d.id);
+  if (typeof reply === "function") { waiting.delete(d.id); reply(d); }
   if (d.method === "Runtime.exceptionThrown") errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
   if (d.method === "Log.entryAdded" && d.params.entry.source === "security") errors.push(d.params.entry.text);
 };

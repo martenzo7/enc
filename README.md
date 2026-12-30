@@ -189,8 +189,7 @@ To sync without a password, allow the stick for the identity too:
 It does not protect against malware on the computer where you open the vault,
 and a normal USB stick can be copied. Always keep a backup of the file.
 
-The vault uses 256-bit symmetric encryption, which is expected to resist quantum
-attacks. Details: [FORMAT.md](FORMAT.md), [PROTOCOL.md](PROTOCOL.md) and the
+The vault uses 256-bit symmetric encryption. Details: [FORMAT.md](FORMAT.md), [PROTOCOL.md](PROTOCOL.md) and the
 library API in [include/enc.h](include/enc.h).
 
 ## Platforms
