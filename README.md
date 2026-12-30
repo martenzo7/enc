@@ -132,9 +132,9 @@ Each device has its own key, like SSH. On the server:
 
 Do not run it as root. To add a device:
 
-    ./build/enc  keygen my.id                          # device: prints a public key
-    ./build/encd add ~/enc-server osman <public key>   # server: prints a code
-    ./build/enc  trust my.id <server address> 7788     # device: asks for the code
+    ./build/enc  keygen my.id                               # device: prints a public key
+    ./build/encd add ~/enc-server <username> <public key>   # server: prints a code
+    ./build/enc  trust my.id <server address> 7788          # device: asks for the code
 
 Then, on that device:
 
@@ -191,6 +191,11 @@ library API in [include/enc.h](include/enc.h).
 
 Developed on Linux. File access is kept in `src/file.c`, which needs a Windows
 version. macOS and other systems have not been tested.
+
+## Contributing
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to
+report a bug, run the tests and send a pull request.
 
 ## Credits
 
