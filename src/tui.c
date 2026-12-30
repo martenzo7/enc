@@ -7,27 +7,25 @@
 
 #include "tui.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "enc.h"
+#include "files.h"
 #include "generate.h"
+#include "popup.h"
 #include "prompt.h"
 #include "remote.h"
 #include "term.h"
 #include "usb.h"
 
-#define PATH_SIZE 4096
-#define MAX_FILES 32
-#define LOCK_MS   (5 * 60 * 1000) /* close an open vault after 5 idle minutes */
+#define LOCK_SECONDS (5 * 60) /* close an open vault after 5 idle minutes */
 
-static char data_dir[PATH_SIZE - 300];
 static char message[200]; /* shown once, under the home menu */
 static color message_color;
 
@@ -128,64 +126,6 @@ static int menu(const char *heading, const item *items, int n, int selected)
 
 /* ---- files ---- */
 
-static char files[MAX_FILES][PATH_SIZE];
-
-static int make_data_dir(void)
-{
-    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    int n;
-    if (xdg != NULL && xdg[0] == '/')
-        n = snprintf(data_dir, sizeof data_dir, "%s/enc", xdg);
-    else if (home != NULL && home[0] == '/')
-        n = snprintf(data_dir, sizeof data_dir, "%s/.local/share/enc", home);
-    else
-        return -1;
-    if (n < 0 || (size_t)n >= sizeof data_dir)
-        return -1;
-
-    /* Make each missing folder on the way. */
-    for (char *p = data_dir + 1;; p++) {
-        if (*p != '/' && *p != '\0')
-            continue;
-        char end = *p;
-        *p = '\0';
-        int rc = mkdir(data_dir, 0700);
-        *p = end;
-        if (rc != 0 && errno != EEXIST)
-            return -1;
-        if (end == '\0')
-            return 0;
-    }
-}
-
-static int scan(const char *dir, const char *suffix, int n)
-{
-    DIR *d = opendir(dir);
-    struct dirent *e;
-    size_t suffix_len = strlen(suffix);
-    if (d == NULL)
-        return n;
-    while (n < MAX_FILES && (e = readdir(d)) != NULL) {
-        size_t len = strlen(e->d_name);
-        if (e->d_name[0] != '.' && len > suffix_len &&
-            strcmp(e->d_name + len - suffix_len, suffix) == 0 &&
-            snprintf(files[n], PATH_SIZE, "%s/%s", dir, e->d_name) < PATH_SIZE)
-            n++;
-    }
-    closedir(d);
-    return n;
-}
-
-static int find_files(const char *suffix)
-{
-    struct stat a, b;
-    int n = scan(data_dir, suffix, 0);
-    if (stat(data_dir, &a) == 0 && stat(".", &b) == 0 &&
-        (a.st_dev != b.st_dev || a.st_ino != b.st_ino))
-        n = scan(".", suffix, n);
-    return n;
-}
-
 /* Choose a file. Returns NULL if there is none or the user went back. */
 static const char *pick(const char *heading, const char *suffix)
 {
@@ -200,6 +140,39 @@ static const char *pick(const char *heading, const char *suffix)
 }
 
 /* ---- an open vault ---- */
+
+static const enc_vault *opened; /* the vault that is open now */
+static usb_guard guard;
+static int by_stick; /* opened with a USB key: unplugging it locks */
+static int pulled;   /* that happened */
+
+static int check_stick(void)
+{
+    if (by_stick && !pulled)
+        pulled = usb_pulled(&guard, opened);
+    return pulled;
+}
+
+/* The next key, or KEY_CLOSED if the vault has to be locked: because its USB
+ * key was unplugged, nobody pressed a key for long, or the terminal is gone. */
+static int vault_key(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    time_t end = t.tv_sec + LOCK_SECONDS;
+    while (t.tv_sec < end) {
+        if (check_stick()) {
+            say(C_GOOD, "Vault locked: its USB key was unplugged.");
+            return KEY_CLOSED;
+        }
+        int key = term_key(300);
+        if (key != KEY_NONE)
+            return key;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+    }
+    say(C_GOOD, "Vault locked after 5 minutes without a key press.");
+    return KEY_CLOSED;
+}
 
 /* Save, or close the vault: never keep showing something that is not stored.
  * Returns 0 if the vault can stay open. */
@@ -222,7 +195,7 @@ static int add_entry(enc_vault *v)
         name[0] != '\0') {
         if (enc_vault_find(v, name) != NULL) {
             fputs("\n  That name is already used. Delete it first.\n", stderr);
-            term_pause();
+            ask("\n  Press Enter to go back. ", 0, user, sizeof user);
         } else if (ask("  User (can be empty): ", 0, user, sizeof user) == 0 &&
                    ask("  Secret (hidden, empty = make a strong one): ", 1,
                        secret, sizeof secret) == 0) {
@@ -233,7 +206,7 @@ static int add_entry(enc_vault *v)
                 rc = save(v);
             } else {
                 fail(st);
-                term_pause();
+                ask("\n  Press Enter to go back. ", 0, user, sizeof user);
             }
         }
     }
@@ -293,8 +266,8 @@ static int show_entry(const enc_entry *e)
                                      : "  s show   d delete   q back");
         draw_show();
 
-        int key = term_key(LOCK_MS);
-        if (key == KEY_NONE || key == KEY_CLOSED || key == 3)
+        int key = vault_key();
+        if (key == KEY_CLOSED || key == 3)
             return -1;
         if (key == KEY_RESIZE)
             continue;
@@ -313,7 +286,7 @@ static int show_entry(const enc_entry *e)
 }
 
 /* Browse a vault until it is locked. Closes v. */
-static void browse(const char *path, enc_vault *v)
+static void browse(const char *path, enc_vault *v, int with_stick)
 {
     char filter[64] = "";
     size_t selected = 0;
@@ -321,6 +294,11 @@ static void browse(const char *path, enc_vault *v)
     const char *base = strrchr(path, '/');
     base = base != NULL ? base + 1 : path;
     say(C_GOOD, "Vault locked.");
+    opened = v;
+    by_stick = with_stick;
+    pulled = 0;
+    memset(&guard, 0, sizeof guard);
+    ask_until(check_stick);
 
     for (;;) {
         /* which entries match the search */
@@ -373,11 +351,7 @@ static void browse(const char *path, enc_vault *v)
                              : "  enter open   a add   / search   q lock");
         draw_show();
 
-        int key = term_key(LOCK_MS);
-        if (key == KEY_NONE) {
-            say(C_GOOD, "Vault locked after 5 minutes without a key press.");
-            break;
-        }
+        int key = vault_key();
         if (key == KEY_CLOSED || key == 3)
             break;
         if (key == KEY_UP && selected > 0) {
@@ -424,6 +398,8 @@ static void browse(const char *path, enc_vault *v)
             filter[0] = '\0';
         }
     }
+    ask_until(NULL);
+    opened = NULL;
     enc_vault_close(v);
 }
 
@@ -441,13 +417,16 @@ static void do_open(void)
     login l = {0};
     enc_vault *v;
     term_plain("Open vault");
+    on_stick_tried(popup_sign);
     enc_status st = open_vault(path, &l, &v);
+    on_stick_tried(NULL);
+    int with_stick = !l.known; /* no password was needed */
     sodium_memzero(&l, sizeof l);
     if (st != ENC_OK)
         term_pause();
     term_raw();
     if (st == ENC_OK)
-        browse(path, v);
+        browse(path, v, with_stick);
 }
 
 static void do_create(void)
@@ -462,13 +441,10 @@ static void do_create(void)
         goto done;
     if (name[0] == '\0')
         strcpy(name, "my");
-    if (strlen(name) > 64 ||
-        strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
-                     "0123456789_-") != strlen(name)) {
+    if (new_file_path(path, name, ".vault") != 0) {
         fputs("\n  Use only letters, digits, - and _ (at most 64).\n", stderr);
         goto done;
     }
-    snprintf(path, sizeof path, "%s/%.64s.vault", data_dir, name);
     if (access(path, F_OK) == 0) {
         fputs("\n  You already have a vault with that name.\n", stderr);
         goto done;
@@ -495,7 +471,7 @@ done:
         term_pause();
     term_raw();
     if (ok)
-        browse(path, v);
+        browse(path, v, 0);
 }
 
 static void do_login(void)
@@ -575,7 +551,7 @@ static void do_usb(void)
     char path[PATH_SIZE];
     int n = find_files(".vault");
     /* device keys too, so that syncing needs no password */
-    n = n < MAX_FILES ? scan(data_dir, ".id", n) : n;
+    n = n < MAX_FILES ? files_add(".id", n) : n;
     if (n == 0) {
         say(C_BAD, "No vault yet. Create one first.");
         return;
@@ -604,8 +580,10 @@ static void do_usb(void)
         if (stick < 0)
             return;
     }
+    login l = {0};
     term_plain("USB key");
-    int rc = action == 0 ? usb_add(path, dirs[stick]) : usb_remove(path);
+    int rc = action == 0 ? usb_add(path, dirs[stick], &l) : usb_remove(path, &l);
+    sodium_memzero(&l, sizeof l);
     term_pause();
     term_raw();
     report(rc, action == 0 ? "The stick is ready." : "Sticks removed.");
@@ -620,6 +598,20 @@ static void do_generate(void)
     sodium_memzero(text, sizeof text);
     term_pause();
     term_raw();
+}
+
+static void do_popup(void)
+{
+    int on = popup_is_on();
+    term_plain("USB popup");
+    int rc = on ? popup_off() : popup_on();
+    if (rc == 0 && !on)
+        fputs("\nPlug in your USB key to see it. A green tick means that it "
+              "opens\none of your vaults, a red cross that it does not.\n",
+              stderr);
+    term_pause();
+    term_raw();
+    report(rc, on ? "The popup is off." : "The popup is on.");
 }
 
 int tui_possible(void)
@@ -638,13 +630,15 @@ int tui_run(void)
         {"Sync", "exchange changes with the server"},
         {"USB key", "open a vault with a stick"},
         {"Generate a password", "eight random words"},
+        {"USB popup on or off", "a sign when a key is plugged in"},
         {"Quit", ""},
     };
     static void (*const run[])(void) = {do_open, do_create, do_login,
-                                        do_sync, do_usb,    do_generate};
+                                        do_sync, do_usb,    do_generate,
+                                        do_popup};
     if (sodium_init() < 0)
         return fail(ENC_ERR_CRYPTO);
-    if (make_data_dir() != 0) {
+    if (files_init() != 0) {
         perror("enc: cannot make the ~/.local/share/enc folder");
         return 1;
     }
@@ -654,9 +648,9 @@ int tui_run(void)
     }
     int chosen = find_files(".vault") > 0 ? 0 : 1;
     for (;;) {
-        chosen = menu(NULL, home, 7, chosen);
+        chosen = menu(NULL, home, 8, chosen);
         message[0] = '\0';
-        if (chosen < 0 || chosen == 6)
+        if (chosen < 0 || chosen == 7)
             break;
         run[chosen]();
         if (chosen == 1 && find_files(".vault") > 0)

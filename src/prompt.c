@@ -3,10 +3,13 @@
 #include "prompt.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <sodium.h> /* sodium_memzero: a wipe the compiler cannot remove */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "loading.h"
@@ -73,6 +76,28 @@ static int wait_for_stick(size_t *sticks)
     }
 }
 
+static int (*give_up)(void);
+
+void ask_until(int (*check)(void))
+{
+    give_up = check;
+}
+
+/* Wait for input. Returns -1 if we should stop asking. */
+static int wait_for_input(void)
+{
+    struct pollfd p = {.fd = STDIN_FILENO, .events = POLLIN};
+    while (give_up != NULL) {
+        if (give_up()) {
+            tcflush(STDIN_FILENO, TCIFLUSH); /* a half-typed answer */
+            return -1;
+        }
+        if (poll(&p, 1, 300) > 0)
+            break;
+    }
+    return 0;
+}
+
 /* ask(), but if sticks is not NULL also returns 1 when a USB key is plugged
  * in. Anything typed until then is thrown away. */
 static int ask_or_stick(const char *question, int hidden, char *buf,
@@ -85,7 +110,7 @@ static int ask_or_stick(const char *question, int hidden, char *buf,
     }
 
     fputs(question, stderr);
-    int rc = sticks != NULL ? wait_for_stick(sticks) : 0;
+    int rc = sticks != NULL ? wait_for_stick(sticks) : wait_for_input();
     if (rc == 0)
         rc = read_line(buf, size);
 
@@ -157,6 +182,7 @@ typedef struct {
     const char *password; /* NULL: use the USB key */
     enc_vault **out;
     enc_status st;
+    int (*hear)(int opened); /* see on_stick_tried, or NULL */
 } attempt;
 
 static void run_attempt(void *ctx)
@@ -166,6 +192,11 @@ static void run_attempt(void *ctx)
                 ? enc_vault_open(a->path, a->password, strlen(a->password),
                                  a->out)
                 : usb_open(a->path, a->out);
+    if (a->hear != NULL) {
+        int before = errno, ms = a->hear(a->st == ENC_OK);
+        nanosleep(&(struct timespec){ms / 1000, ms % 1000 * 1000000L}, NULL);
+        errno = before;
+    }
 }
 
 static enc_status try_password(const char *path, login *l, enc_vault **out)
@@ -176,9 +207,16 @@ static enc_status try_password(const char *path, login *l, enc_vault **out)
     return a.st;
 }
 
+static int (*stick_tried)(int opened);
+
+void on_stick_tried(int (*hear)(int opened))
+{
+    stick_tried = hear;
+}
+
 static enc_status try_stick(const char *path, enc_vault **out)
 {
-    attempt a = {.path = path, .out = out};
+    attempt a = {.path = path, .out = out, .hear = stick_tried};
     /* This takes no time at all, so slow it down enough to be seen. */
     loading_run("Checking your USB key", 600, run_attempt, &a);
     if (a.st == ENC_OK)

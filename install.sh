@@ -97,7 +97,7 @@ main() {
     mkdir "$tmp/enc"
     if [ -n "${ENC_SOURCE:-}" ]; then
         step "Copying $ENC_SOURCE"
-        for part in Makefile data include src; do
+        for part in Makefile data include src web; do
             cp -R "$ENC_SOURCE/$part" "$tmp/enc/"
         done
     else
@@ -134,7 +134,8 @@ main() {
         printf "      echo 'export PATH=\"%s/bin:\$PATH\"' >> ~/.profile\n" "$prefix"
         ;;
     esac
-    printf '\n  %sRun a server:  encd init ~/enc-server && encd serve ~/enc-server%s\n' "$dim" "$reset"
+    printf '\n  %sUSB popup:     enc popup on%s\n' "$dim" "$reset"
+    printf '  %sRun a server:  encd init ~/enc-server && encd serve ~/enc-server%s\n' "$dim" "$reset"
     printf '  %sUninstall:     rm %s/bin/enc %s/bin/encd%s\n\n' "$dim" "$prefix" "$prefix" "$reset"
     printf '  %sEarly version, not reviewed by experts: use fake passwords.%s\n\n' "$dim" "$reset"
 }

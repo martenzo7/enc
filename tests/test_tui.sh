@@ -4,7 +4,7 @@
 command -v tmux >/dev/null || { echo "tui: SKIPPED, needs tmux"; exit 0; }
 bin=$(cd "$1" && pwd) || exit 1
 dir=$(mktemp -d /tmp/enc-tui-XXXXXX) || exit 1
-port=$((30000 + $$ % 10000))
+port=$((22000 + $$ % 2000))
 sock=enc-test-$$
 checks=0
 failed=0
@@ -39,7 +39,7 @@ not_there() {
 }
 
 t -f /dev/null new-session -d -x 80 -y 24 \
-    "env -u ENC_PASSWORD -u XDG_DATA_HOME -u ENC_USB_DIR HOME=$dir/home PS1='shell> ' sh"
+    "env -u DISPLAY -u ENC_PASSWORD -u XDG_DATA_HOME -u ENC_USB_DIR HOME=$dir/home PS1='shell> ' sh"
 sees "shell>"
 line "clear; $bin/enc"
 

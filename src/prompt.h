@@ -12,6 +12,10 @@
  * These return 0 on success, or print the problem and return -1. */
 int ask(const char *question, int hidden, char *buf, size_t size);
 
+/* While check is set, ask() calls it a few times a second and gives up when it
+ * returns 1. NULL turns this off. */
+void ask_until(int (*check)(void));
+
 /* Ask for a new password twice. */
 int ask_new_password(char *buf, size_t size);
 
@@ -24,6 +28,11 @@ typedef struct {
     char password[LINE_SIZE];
     int known;
 } login;
+
+/* While hear is set, it is told about every USB key that is tried: 1 if the key
+ * opened the vault. It returns how many milliseconds to go on showing that we
+ * are checking. NULL turns this off. */
+void on_stick_tried(int (*hear)(int opened));
 
 /* Open a vault in any way we can. With ENC_PASSWORD set only that is used.
  * Otherwise a USB key, then the password in l, then asking. Plugging in the

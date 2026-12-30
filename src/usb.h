@@ -6,11 +6,12 @@
 #define ENC_USB_H
 
 #include "enc.h"
+#include "prompt.h"
 
 /* Let the stick mounted at dir open this vault / let no stick open it.
  * These two return an exit code. */
-int usb_add(const char *path, const char *dir);
-int usb_remove(const char *path);
+int usb_add(const char *path, const char *dir, login *l);
+int usb_remove(const char *path, login *l);
 
 /* The folders of removable disks that are mounted now. Returns how many. */
 #define USB_DIR_SIZE 512
@@ -22,6 +23,25 @@ size_t usb_count(void);
 /* Open a vault with any stick that is plugged in. Prints nothing.
  * ENC_ERR_NOTFOUND if there is no stick for this vault. */
 enc_status usb_open(const char *path, enc_vault **out);
+
+/* Every stick with an enc.key file, and whether it opens any of these vaults
+ * or device keys. Returns how many. */
+typedef struct {
+    char dir[USB_DIR_SIZE];
+    int trusted;
+} usb_seen;
+size_t usb_look(usb_seen *out, size_t max, const char *const *paths,
+                size_t count);
+
+/* Notices that a stick was unplugged. Start with {0} for each opened vault and
+ * call usb_pulled() about once a second. It returns 1 when a stick that opens
+ * this vault was plugged in at an earlier call and is gone now. */
+#define USB_MAX_STICKS 8 /* plugged in at once */
+typedef struct {
+    unsigned char ids[USB_MAX_STICKS][ENC_KEY_ID_LEN];
+    size_t count;
+} usb_guard;
+int usb_pulled(usb_guard *g, const enc_vault *v);
 
 /* Change the password, keeping the sticks that are plugged in. Sticks that are
  * not plugged in stop working, and the user is told. Does not save. */

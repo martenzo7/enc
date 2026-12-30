@@ -8,7 +8,7 @@
  *
  * Each connection gets its own process, so a crash or a slow client cannot
  * affect the others. */
-#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE /* prctl */
 
 #include <dirent.h>
 #include <errno.h>
@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -28,7 +29,10 @@
 #include "code.h"
 #include "enc.h"
 #include "file.h"
+#include "http.h"
 #include "net.h"
+#include "popup.h"
+#include "web.h"
 
 #define DEFAULT_HOST "127.0.0.1" /* only this computer, unless asked */
 #define DEFAULT_PORT "7788"
@@ -48,10 +52,17 @@ static int usage(void)
           "       encd add    <dir> <user> <public key>   let a device in\n"
           "       encd list   <dir>\n"
           "       encd revoke <dir> <public key>          shut a device out\n"
-          "       encd serve  <dir> [address] [port]\n"
+          "       encd serve  <dir> [address] [port] [--web]\n"
           "\n"
           "serve listens on " DEFAULT_HOST " port " DEFAULT_PORT
-          " by default.\n",
+          " by default.\n"
+          "\n"
+          "  --web               also serve a page where users open their vault\n"
+          "                      in the browser, at http://127.0.0.1:7790\n"
+          "  --web-port <port>   another port for that page\n"
+          "  --web-origin <url>  its public https address, if a proxy such as\n"
+          "                      Caddy makes it reachable from outside\n"
+          "With --web the server sees the passwords typed into the page.\n",
           stderr);
     return 2;
 }
@@ -339,6 +350,60 @@ static void serve_client(int fd, const unsigned char *priv, const char *from)
 
 /* ---- the listening process ---- */
 
+static const char *port_text(int port)
+{
+    static char text[16];
+    snprintf(text, sizeof text, "%d", port);
+    return text;
+}
+
+/* Only https: anything else would send passwords readable over the network. */
+static int valid_origin(const char *s)
+{
+    return strncmp(s, "https://", 8) == 0 && s[8] != '\0' &&
+           strlen(s) < 200 &&
+           strspn(s + 8, "abcdefghijklmnopqrstuvwxyz0123456789.-:") ==
+               strlen(s + 8);
+}
+
+/* Take the --web options out of argv. Returns 0, or an exit code. */
+static int web_options(int *argc, char *argv[], int *port, const char **origin)
+{
+    int kept = 0, on = 0;
+    *port = 7790;
+    *origin = NULL;
+    for (int i = 0; i < *argc; i++) {
+        if (strcmp(argv[i], "--web") == 0) {
+            on = 1;
+        } else if (strcmp(argv[i], "--web-port") == 0 && i + 1 < *argc) {
+            char *end;
+            long n = strtol(argv[++i], &end, 10);
+            if (*end != '\0' || n < 1024 || n > 65535) {
+                fputs("encd: choose a web port from 1024 to 65535\n", stderr);
+                return 2;
+            }
+            *port = (int)n;
+            on = 1;
+        } else if (strcmp(argv[i], "--web-origin") == 0 && i + 1 < *argc) {
+            *origin = argv[++i];
+            if (!valid_origin(*origin)) {
+                fputs("encd: --web-origin must look like "
+                      "https://vault.example.com\n", stderr);
+                return 2;
+            }
+            on = 1;
+        } else if (strncmp(argv[i], "--", 2) == 0) {
+            return usage();
+        } else {
+            argv[kept++] = argv[i];
+        }
+    }
+    *argc = kept;
+    if (!on)
+        *port = 0;
+    return 0;
+}
+
 static int listen_on(const char *host, const char *port)
 {
     struct addrinfo hints = {.ai_family = AF_UNSPEC,
@@ -365,8 +430,53 @@ static int listen_on(const char *host, const char *port)
     return fd;
 }
 
-static int cmd_serve(const char *host, const char *port)
+/* If this computer has a desktop, show a sign there when a USB key is plugged
+ * in. This also is a process of its own that ends together with encd. Without
+ * it everything else works too. */
+static void start_popup(void)
 {
+    char dir[4096];
+    if (getenv("DISPLAY") == NULL || getcwd(dir, sizeof dir) == NULL)
+        return;
+    pid_t parent = getpid();
+    if (fork() == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() == parent)
+            popup_serve(dir);
+        _exit(0);
+    }
+}
+
+/* The page runs in a process of its own, which ends together with encd. */
+static int start_web(int port, const char *origin)
+{
+    int listener = http_listen(port);
+    if (listener < 0)
+        return -1;
+    pid_t parent = getpid(), pid = fork();
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);
+        if (getppid() != parent) /* it died before the line above */
+            _exit(1);
+        _exit(web_serve(listener, port, origin));
+    }
+    close(listener);
+    if (pid < 0) {
+        system_error("fork");
+        return -1;
+    }
+    fprintf(stderr, "encd: page at %s%s\n",
+            origin != NULL ? origin : "http://127.0.0.1:",
+            origin != NULL ? "" : port_text(port));
+    return 0;
+}
+
+static int cmd_serve(const char *host, const char *port, int web_port,
+                     const char *origin)
+{
+    if (web_port != 0 && origin == NULL)
+        start_popup(); /* first, so that it has no copy of any secret */
+
     static struct {
         pid_t pid; /* 0 = free slot */
         char from[64];
@@ -378,6 +488,13 @@ static int cmd_serve(const char *host, const char *port)
     int listener = listen_on(host, port);
     if (listener < 0)
         return 1;
+    fcntl(listener, F_SETFD, FD_CLOEXEC);
+    if (web_port != 0) {
+        /* The page's process gets no copy of the server's key. */
+        sodium_memzero(priv, sizeof priv);
+        if (start_web(web_port, origin) != 0 || load_server_key(priv) != 0)
+            return 1;
+    }
     fprintf(stderr, "encd: listening on %s port %s\n", host, port);
 
     for (;;) {
@@ -438,6 +555,11 @@ int main(int argc, char *argv[])
     setrlimit(RLIMIT_CORE, &none); /* no secrets in crash dumps */
     signal(SIGPIPE, SIG_IGN);
     umask(077); /* files are for this user only */
+    int web_port;
+    const char *origin;
+    int rc = web_options(&argc, argv, &web_port, &origin);
+    if (rc != 0)
+        return rc;
     if (argc < 3)
         return usage();
     if (sodium_init() < 0) {
@@ -454,7 +576,7 @@ int main(int argc, char *argv[])
     int list = strcmp(cmd, "list") == 0 && argc == 3;
     int revoke = strcmp(cmd, "revoke") == 0 && argc == 4;
     int serve = strcmp(cmd, "serve") == 0 && argc <= 5;
-    if (!add && !list && !revoke && !serve)
+    if ((!add && !list && !revoke && !serve) || (web_port != 0 && !serve))
         return usage();
     if (chdir(dir) != 0)
         return system_error(dir);
@@ -465,5 +587,5 @@ int main(int argc, char *argv[])
     if (revoke)
         return cmd_revoke(argv[3]);
     return cmd_serve(argc > 3 ? argv[3] : DEFAULT_HOST,
-                     argc > 4 ? argv[4] : DEFAULT_PORT);
+                     argc > 4 ? argv[4] : DEFAULT_PORT, web_port, origin);
 }

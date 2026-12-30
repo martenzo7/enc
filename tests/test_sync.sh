@@ -3,7 +3,7 @@
 # usage: test_sync.sh <directory with enc and encd>
 bin=$(cd "$1" && pwd) || exit 1
 dir=$(mktemp -d /tmp/enc-sync-XXXXXX) || exit 1
-port=$((20000 + $$ % 20000))
+port=$((20000 + $$ % 2000))
 server=
 checks=0
 failed=0

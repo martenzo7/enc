@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <unistd.h>
 
 #include "file.h"
@@ -17,7 +18,6 @@
 
 #define KEY_FILE   "enc.key"
 #define MOUNTS     "/proc/self/mounts" /* Linux: everything that is mounted */
-#define MAX_STICKS 8 /* plugged in at once */
 
 /* enc.key is exactly this struct: all bytes, so there is no padding. */
 typedef struct {
@@ -74,6 +74,21 @@ static void unescape(char *s)
     *out = '\0';
 }
 
+/* A stick that was pulled out without ejecting can stay mounted for a while,
+ * and its files stay readable from memory. Ask the kernel for the disk. */
+static int disk_is_gone(const char *dir)
+{
+    struct stat st;
+    char path[64];
+    if (stat(dir, &st) != 0)
+        return 1;
+    if (major(st.st_dev) == 0 || access("/sys/dev/block", X_OK) != 0)
+        return 0; /* not a simple disk, or we cannot tell */
+    snprintf(path, sizeof path, "/sys/dev/block/%u:%u", major(st.st_dev),
+             minor(st.st_dev));
+    return access(path, F_OK) != 0;
+}
+
 /* The folder of the next mounted disk, or NULL at the end. Lines look like
  * "/dev/sdb1 /media/me/USB vfat rw,... 0 0". */
 static char *next_mount(FILE *f, char **line, size_t *cap)
@@ -103,8 +118,8 @@ static size_t find_sticks(stick *found)
         return 0;
     char *line = NULL, *dir;
     size_t cap = 0, n = 0;
-    while (n < MAX_STICKS && (dir = next_mount(f, &line, &cap)) != NULL)
-        if (read_stick(dir, &found[n]) == 0)
+    while (n < USB_MAX_STICKS && (dir = next_mount(f, &line, &cap)) != NULL)
+        if (read_stick(dir, &found[n]) == 0 && !disk_is_gone(dir))
             n++;
     free(line);
     fclose(f);
@@ -132,7 +147,7 @@ size_t usb_folders(char (*dirs)[USB_DIR_SIZE], size_t max)
 
 size_t usb_count(void)
 {
-    stick found[MAX_STICKS];
+    stick found[USB_MAX_STICKS];
     size_t n = find_sticks(found);
     sodium_memzero(found, sizeof found);
     return n;
@@ -140,7 +155,7 @@ size_t usb_count(void)
 
 enc_status usb_open(const char *path, enc_vault **out)
 {
-    stick found[MAX_STICKS];
+    stick found[USB_MAX_STICKS];
     size_t n = find_sticks(found);
     enc_status st = ENC_ERR_NOTFOUND;
     *out = NULL;
@@ -148,6 +163,69 @@ enc_status usb_open(const char *path, enc_vault **out)
         st = enc_vault_open_key(path, found[i].id, found[i].key, out);
     sodium_memzero(found, sizeof found);
     return st;
+}
+
+static void look_at(const char *dir, usb_seen *out, size_t *n, size_t max,
+                    const char *const *paths, size_t count)
+{
+    char file[4200];
+    stick s;
+    if (*n >= max || strlen(dir) >= USB_DIR_SIZE ||
+        key_path(file, sizeof file, dir) != 0 || access(file, F_OK) != 0 ||
+        disk_is_gone(dir))
+        return;
+    usb_seen *u = &out[(*n)++];
+    strcpy(u->dir, dir);
+    u->trusted = 0;
+    if (read_stick(dir, &s) == 0) {
+        for (size_t i = 0; i < count && !u->trusted; i++) {
+            enc_vault *v = NULL;
+            u->trusted = enc_vault_open_key(paths[i], s.id, s.key, &v) ==
+                         ENC_OK;
+            enc_vault_close(v);
+        }
+    }
+    sodium_memzero(&s, sizeof s);
+}
+
+size_t usb_look(usb_seen *out, size_t max, const char *const *paths,
+                size_t count)
+{
+    size_t n = 0, cap = 0;
+    char *line = NULL, *dir;
+    const char *only = getenv("ENC_USB_DIR");
+    if (only != NULL && only[0] != '\0') {
+        look_at(only, out, &n, max, paths, count);
+        return n;
+    }
+    FILE *f = fopen(MOUNTS, "re");
+    if (f == NULL)
+        return 0;
+    while ((dir = next_mount(f, &line, &cap)) != NULL)
+        look_at(dir, out, &n, max, paths, count);
+    free(line);
+    fclose(f);
+    return n;
+}
+
+int usb_pulled(usb_guard *g, const enc_vault *v)
+{
+    stick found[USB_MAX_STICKS];
+    size_t n = find_sticks(found);
+    int pulled = 0;
+    for (size_t i = 0; i < g->count; i++) {
+        int here = 0;
+        for (size_t j = 0; j < n; j++)
+            here |= memcmp(found[j].id, g->ids[i], ENC_KEY_ID_LEN) == 0;
+        /* a stick that no longer opens this vault does not matter */
+        pulled |= !here && enc_vault_has_key(v, g->ids[i]);
+    }
+    g->count = 0;
+    for (size_t j = 0; j < n; j++)
+        if (enc_vault_has_key(v, found[j].id))
+            memcpy(g->ids[g->count++], found[j].id, ENC_KEY_ID_LEN);
+    sodium_memzero(found, sizeof found);
+    return pulled;
 }
 
 /* ---- commands ---- */
@@ -197,16 +275,15 @@ static int check_folder(const char *path, const char *dir)
     return 0;
 }
 
-int usb_add(const char *path, const char *dir)
+int usb_add(const char *path, const char *dir, login *l)
 {
-    login l = {0};
     stick s;
     enc_vault *v = NULL;
     int rc = 1;
     if (check_folder(path, dir) != 0)
         return 1;
 
-    if (open_vault(path, &l, &v) == ENC_OK && prepare_stick(dir, &s) == 0) {
+    if (open_vault(path, l, &v) == ENC_OK && prepare_stick(dir, &s) == 0) {
         enc_status st = enc_vault_add_key(v, s.id, s.key);
         if (st == ENC_ERR_EXISTS) {
             fputs("That stick already opens this vault.\n", stderr);
@@ -224,22 +301,20 @@ int usb_add(const char *path, const char *dir)
     }
     enc_vault_close(v);
     sodium_memzero(&s, sizeof s);
-    sodium_memzero(&l, sizeof l);
     return rc;
 }
 
-int usb_remove(const char *path)
+int usb_remove(const char *path, login *l)
 {
-    login l = {0};
     enc_vault *v = NULL;
     int rc = 1;
     /* The password is needed to lock the vault again without the stick. */
-    if (open_with_password(path, &l, &v) == ENC_OK) {
+    if (open_with_password(path, l, &v) == ENC_OK) {
         if (enc_vault_key_count(v) == 0) {
             problem("no USB stick opens this vault");
         } else {
             enc_status st =
-                enc_vault_change_password(v, l.password, strlen(l.password));
+                enc_vault_change_password(v, l->password, strlen(l->password));
             if (st == ENC_OK)
                 st = enc_vault_save(v);
             rc = st == ENC_OK ? 0 : fail(st);
@@ -249,14 +324,13 @@ int usb_remove(const char *path)
                     "still open with the stick.\n", path);
     }
     enc_vault_close(v);
-    sodium_memzero(&l, sizeof l);
     return rc;
 }
 
 enc_status usb_change_password(enc_vault *v, const char *password)
 {
-    stick found[MAX_STICKS];
-    int keep[MAX_STICKS];
+    stick found[USB_MAX_STICKS];
+    int keep[USB_MAX_STICKS];
     size_t n = find_sticks(found), before = enc_vault_key_count(v);
     for (size_t i = 0; i < n; i++)
         keep[i] = enc_vault_has_key(v, found[i].id);

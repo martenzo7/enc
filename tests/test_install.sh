@@ -20,7 +20,7 @@ ok() { # <description> <command...>
 }
 
 mkdir -p fake pack/enc-main "my home"
-cp -R "$src/Makefile" "$src/data" "$src/include" "$src/src" pack/enc-main/
+cp -R "$src/Makefile" "$src/data" "$src/include" "$src/src" "$src/web" pack/enc-main/
 tar -czf enc.tar.gz -C pack enc-main
 cat >fake/curl <<SH
 #!/bin/sh

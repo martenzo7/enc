@@ -13,7 +13,7 @@ fi
 
 bin=$(cd "$1" && pwd) || exit 1
 dir=$(mktemp -d /tmp/enc-usb-XXXXXX) || exit 1
-port=$((40000 + $$ % 20000))
+port=$((24000 + $$ % 2000))
 checks=0
 failed=0
 server=
@@ -25,7 +25,7 @@ trap 'kill $server $watcher 2>/dev/null
 trap 'exit 1' INT TERM
 cd "$dir" || exit 1
 export HOME="$dir/home"
-unset XDG_CONFIG_HOME XDG_DATA_HOME ENC_PASSWORD ENC_USB_DIR
+unset XDG_CONFIG_HOME XDG_DATA_HOME ENC_PASSWORD ENC_USB_DIR DISPLAY
 mkdir "$HOME" "$stick" "$dir/other"
 
 expect() { # <exit code> <text or ""> <command...>, without any input
@@ -177,6 +177,45 @@ if command -v tmux >/dev/null; then
     screen "Vault locked."
     t send-keys Enter # still plugged in: opens straight away
     screen "1 of 1"
+
+    # unplugging locks it: in the list, with a secret shown, and while typing
+    unplug
+    screen "its USB key was unplugged"
+    plug
+    t send-keys Enter
+    screen "1 of 1"
+    t send-keys Enter
+    screen "s show"
+    t send-keys s
+    screen "secret  secret"
+    unplug
+    screen "its USB key was unplugged"
+    plug
+    t send-keys Enter
+    screen "1 of 1"
+    t send-keys a
+    screen "Name, for example"
+    t send-keys "qqq"
+    unplug
+    screen "its USB key was unplugged"
+    # opened with the password: a stick coming and going changes nothing
+    t send-keys Enter
+    screen "Master password:"
+    t send-keys "$pw" Enter
+    screen "1 of 1"
+    sleep 1
+    screen "1 of 1"
+    t send-keys Left # an unknown key must not lock
+    sleep 0.5
+    screen "1 of 1"
+    plug
+    sleep 1
+    unplug
+    sleep 1.5
+    screen "1 of 1"
+    t send-keys q
+    screen "Vault locked."
+    plug
     t kill-server
     unplug
 fi

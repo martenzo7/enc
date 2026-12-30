@@ -13,8 +13,9 @@
 Keeps passwords and secrets in one encrypted file on a normal USB stick, and can
 sync that file through your own server.
 
-- `enc`: the command-line program
-- `encd`: an optional server that stores vaults it cannot read
+- `enc`: the program, with menus and commands
+- `encd`: an optional server that stores vaults it cannot read (unless you
+  turn on its web page with `--web`)
 - `libenc.a`: the engine, a small C library
 
 > **Early version, not reviewed by security experts. Use fake passwords only,
@@ -37,9 +38,70 @@ server, sync and set up a USB key. Vaults made there are in
 
     sudo apt install gcc make libsodium-dev
     make             # builds build/enc and build/encd
-    make -j4 test    # all tests, with memory-bug detectors on (uses python3 and tmux)
+    make -j4 test    # all tests, with memory-bug detectors on (uses python3, tmux, curl, Chromium and Node)
     make fuzz        # a longer fuzzing run
     make install     # copies the programs to ~/.local/bin
+
+## A web page on the server
+
+    encd serve ~/enc-server --web
+
+Users open http://127.0.0.1:7790 and log in with their name on the server and
+their vault's master password, or by choosing `enc.key` on their USB stick. A
+user must have pushed a vault first. `--web-port` changes the port.
+
+**This gives up a protection.** Without `--web` the server cannot read any
+vault. With it, passwords are typed into a page from the server and vaults are
+opened there, so whoever controls the server can read what its users open.
+
+The page only listens on the server itself, because plain http would show
+passwords to the network. To reach it from other devices, either
+
+- use an SSH tunnel: `ssh -L 7790:127.0.0.1:7790 you@server`, then open
+  http://127.0.0.1:7790, or
+- put a proxy that adds https in front, such as Caddy, and name the address:
+  `encd serve ~/enc-server --web --web-origin https://vault.example.com`
+
+After 5 wrong attempts for a user, that user has to wait a minute. Users are
+logged out after 5 minutes without use, and when they unplug the USB key they
+logged in with.
+
+If the server is the computer you are sitting at, plugging in the USB key logs
+you in by itself. `encd` only does this for programs of the user who runs it,
+which could read the stick anyway, and never with `--web-origin`. If you reach
+that page through an SSH tunnel as that user, a stick left in the server counts
+too. In all other cases a browser cannot notice the stick, so you choose the
+file `enc.key` each time.
+
+## Unplugging the USB key
+
+If you opened the vault with a USB key, unplugging the key locks it within a
+second or two, in the menus and on the web page. If you opened it with the
+master password, unplugging a key changes nothing.
+
+## The USB popup
+
+    enc popup on        # now, and at every login
+    enc popup off
+    enc popup test      # just show what it looks like
+
+When a USB key is plugged in, a sign drops from the top of the screen: a green
+tick if the key opens one of your vaults in `~/.local/share/enc`, a red cross if
+it does not, each with its own sound. Sticks without an `enc.key` file show nothing. It is also in the
+menus. The popup only informs: it opens no vault for anyone, and it is no proof,
+since any program could draw a tick.
+
+It is for Linux desktops, on X11 or on Wayland with Xwayland, and needs no extra
+libraries. The sound needs `pw-play`, `paplay` or `aplay`; most desktops have one. The desktop has to mount sticks by itself, as GNOME and KDE do.
+
+`encd serve ~/enc-server --web` brings the popup along while it runs, if it is on
+a computer with a desktop and without `--web-origin`. It then also trusts keys
+that open a user's vault on the server, and shows the sign when you log in on the
+page with a key that is already plugged in. If you visit a server on another
+computer, run `enc popup on` on yours.
+
+"Open a vault" in the menus of `enc` always shows the sign when it checks a USB
+key, even when the popup is off.
 
 ## Use the commands
 

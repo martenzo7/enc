@@ -11,6 +11,7 @@
 
 #include "enc.h"
 #include "generate.h"
+#include "popup.h"
 #include "prompt.h"
 #include "remote.h"
 #include "tui.h"
@@ -41,10 +42,28 @@ static int usage(void)
           "       enc watch    <identity> <vault>  sync whenever the stick is\n"
           "                                        plugged in\n"
           "\n"
+          "Show a sign at the top of the screen when a USB key is plugged in:\n"
+          "       enc popup on | off               now and at every login\n"
+          "       enc popup test                   just show what it looks like\n"
+          "\n"
           "The master password comes from ENC_PASSWORD if it is set, then from\n"
           "the USB stick if it is plugged in, otherwise enc asks for it.\n",
           stderr);
     return 2;
+}
+
+static int cmd_popup(const char *what)
+{
+    if (sodium_init() < 0)
+        return fail(ENC_ERR_CRYPTO);
+    return what == NULL                ? popup_run()
+           : strcmp(what, "on") == 0   ? popup_on()
+           : strcmp(what, "off") == 0  ? popup_off()
+           : strcmp(what, "test") == 0 ? popup_demo()
+           /* used by popup_sign() */
+           : strcmp(what, "tick") == 0  ? popup_once(1)
+           : strcmp(what, "cross") == 0 ? popup_once(0)
+                                       : usage();
 }
 
 static int cmd_init(const char *path)
@@ -94,6 +113,14 @@ static int cmd_trust(const char *path, const char *host, const char *port)
 {
     login l = {0};
     int rc = remote_trust(path, host, port, &l);
+    sodium_memzero(&l, sizeof l);
+    return rc;
+}
+
+static int cmd_usb(const char *path, const char *dir)
+{
+    login l = {0};
+    int rc = dir != NULL ? usb_add(path, dir, &l) : usb_remove(path, &l);
     sodium_memzero(&l, sizeof l);
     return rc;
 }
@@ -206,6 +233,8 @@ int main(int argc, char *argv[])
     int rc;
     if (argc < 2 && tui_possible())
         rc = tui_run();
+    else if (strcmp(cmd, "popup") == 0 && argc <= 3)
+        rc = cmd_popup(argc == 3 ? argv[2] : NULL);
     else if (strcmp(cmd, "generate") == 0 && argc <= 3)
         rc = cmd_generate(argc == 3 ? argv[2] : NULL);
     else if (strcmp(cmd, "init") == 0 && argc == 3)
@@ -225,9 +254,9 @@ int main(int argc, char *argv[])
     else if (strcmp(cmd, "watch") == 0 && argc == 4)
         rc = remote_watch(argv[2], argv[3]);
     else if (strcmp(cmd, "usb-add") == 0 && argc == 4)
-        rc = usb_add(argv[2], argv[3]);
+        rc = cmd_usb(argv[2], argv[3]);
     else if (strcmp(cmd, "usb-remove") == 0 && argc == 3)
-        rc = usb_remove(argv[2]);
+        rc = cmd_usb(argv[2], NULL);
     else if (argc >= 3)
         rc = run_on_vault(argc, argv);
     else
