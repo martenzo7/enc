@@ -1,0 +1,40 @@
+/* prompt.h - questions on the terminal, for the command-line programs. */
+#ifndef ENC_PROMPT_H
+#define ENC_PROMPT_H
+
+#include <stddef.h>
+
+#include "enc.h"
+
+#define LINE_SIZE (ENC_MAX_FIELD + 1)
+
+/* Ask a question; with hidden set, what is typed does not show.
+ * These return 0 on success, or print the problem and return -1. */
+int ask(const char *question, int hidden, char *buf, size_t size);
+
+/* Ask for a new password twice. */
+int ask_new_password(char *buf, size_t size);
+
+/* A password for a new file: ENC_PASSWORD if set, otherwise ask twice. */
+int get_new_password(char *buf, size_t size);
+
+/* The password typed so far, so that a second file with the same password does
+ * not make us ask again. Start with {0} and wipe it at the end. */
+typedef struct {
+    char password[LINE_SIZE];
+    int known;
+} login;
+
+/* Open a vault in any way we can. With ENC_PASSWORD set only that is used.
+ * Otherwise a USB key, then the password in l, then asking. Plugging in the
+ * USB key while it asks works too.
+ * Prints any problem itself. A new way to unlock belongs here. */
+enc_status open_vault(const char *path, login *l, enc_vault **out);
+
+/* The same, but the password is required: a USB key is not enough. */
+enc_status open_with_password(const char *path, login *l, enc_vault **out);
+
+/* Print the text for a failed status. Always returns 1, an exit code. */
+int fail(enc_status st);
+
+#endif

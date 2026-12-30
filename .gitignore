@@ -1,0 +1,8 @@
+/build/
+*.vault
+*.vault.tmp
+.env
+*.id
+*.sync
+*.incoming
+*.tmp
