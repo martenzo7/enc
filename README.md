@@ -18,6 +18,8 @@ sync that file through your own server.
   turn on its web page with `--web`)
 - `libenc.a`: the engine, a small C library
 
+<img src="docs/tui.gif" width="640" alt="The menus of enc in a terminal: opening a vault with the master password, adding an entry, searching for github and showing its secret.">
+
 > **Early version, not reviewed by security experts. Use fake passwords only,
 > and do not put the server on the public internet yet.**
 
@@ -45,6 +47,8 @@ server, sync and set up a USB key. Vaults made there are in
 ## A web page on the server
 
     encd serve ~/enc-server --web
+
+<img src="docs/web.gif" width="640" alt="The web page: logging in with a name and master password, then opening the github box and showing its secret."> <img src="docs/web-phone.png" width="223" alt="The same vault on a phone, with four coloured boxes.">
 
 Users open http://127.0.0.1:7790 and log in with their name on the server and
 their vault's master password, or by choosing `enc.key` on their USB stick. A
@@ -80,6 +84,8 @@ second or two, in the menus and on the web page. If you opened it with the
 master password, unplugging a key changes nothing.
 
 ## The USB popup
+
+<img src="docs/popup.gif" width="480" alt="The popup drops from the top of the screen and checks the USB key. On the left it ends with a green tick, on the right with a red cross.">
 
     enc popup on        # now, and at every login
     enc popup off
