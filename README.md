@@ -109,6 +109,39 @@ computer, run `enc popup on` on yours.
 "Open a vault" in the menus of `enc` always shows the sign when it checks a USB
 key, even when the popup is off.
 
+## Face unlock (beta)
+
+> **The weakest way to open a vault, and off unless you set it up.** A video of
+> you can open it, and maybe a good photo. So can any program that runs as you,
+> without using the camera. For anything that matters, use a USB key.
+
+It is not part of the normal install. It needs OpenCV, systemd 256 or newer, and
+39 MB of face models, which `make` downloads and checks:
+
+    sudo apt install g++ curl libopencv-dev
+    make install-face                    # installs enc and enc-face
+    enc face-add ~/.local/share/enc/my.vault
+
+It is also in the menus. From then on `enc` turns on the camera when you open
+that vault: look at it and **blink slowly**. If that fails, it asks for the
+password. `ENC_CAMERA=2` uses `/dev/video2` instead of the first camera.
+
+- On a desktop, a popup with a face shows that the camera is on. It blinks to
+  show you what to do, and ends with a green tick or a red cross.
+- It works for one vault on one computer. The key is in `my.vault.face`,
+  encrypted by `systemd-creds` for your user on this computer, with its TPM chip
+  if it has one. A copy of the vault and that file does not open elsewhere.
+- No picture is stored or sent. The same file holds numbers that describe your
+  face, also encrypted.
+- Your face cannot change the password or add a USB key.
+- The blink is there to stop a photo that is held still, moved or tilted. It
+  cannot tell a video from a real person.
+- `enc face-remove <vault>` undoes it. Older copies of the vault still open with
+  the old key.
+
+To cancel a question, such as the master password, press Esc, or type only `q`
+and press Enter.
+
 ## Use the commands
 
 Everything in the menus also exists as a command:

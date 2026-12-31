@@ -108,6 +108,7 @@ int term_hide(term_hidden *h)
 
     struct termios quiet = h->old;
     quiet.c_lflag &= ~(tcflag_t)ECHO;
+    quiet.c_cc[VEOL] = 27; /* Esc arrives at once, without Enter */
     if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet) != 0) {
         sigprocmask(SIG_SETMASK, &h->old_mask, NULL);
         return -1;
@@ -164,7 +165,9 @@ void term_raw(void)
 
 void term_plain(const char *heading)
 {
-    tcsetattr(STDIN_FILENO, TCSAFLUSH, &original);
+    struct termios plain = original;
+    plain.c_cc[VEOL] = 27; /* Esc arrives at once, without Enter */
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &plain);
     put_str("\033[0m\033[?7h\033[2J\033[H\033[?25h\n");
     if (use_color)
         put_str("\033[1;38;5;141m");
@@ -182,7 +185,7 @@ void term_pause(void)
         ssize_t n = read(STDIN_FILENO, &c, 1);
         if (n < 0 && errno == EINTR)
             continue;
-        if (n <= 0 || c == '\n')
+        if (n <= 0 || c == '\n' || c == 27)
             break;
     }
     put_str("\033[?7l");

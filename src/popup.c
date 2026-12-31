@@ -97,9 +97,42 @@ static void paint(rgb *c, rgb with, float amount)
     c->b = mix(c->b, with.b, amount);
 }
 
-void popup_draw(uint32_t *pixels, int width, int height, float scale, float ms,
-                int trusted)
+/* The USB stick. */
+static void paint_stick(rgb *c, rgb color, float x, float y, float scale,
+                        float amount)
 {
+    float body = fabsf(round_box(x, y - 8, 30, 36, 6)) - 1.8f;
+    float metal = fabsf(round_box(x, y + 17, 19, 15, 2)) - 1.8f;
+    float holes = fminf(round_box(x + 4, y + 17, 3, 4, 1),
+                        round_box(x - 4, y + 17, 3, 4, 1));
+    float d = fminf(fminf(body, metal), holes);
+    paint(c, color, amount * clamp(.5f - d * scale));
+}
+
+/* A smiling face, drawn with the same lines as the stick. shut is 1 when its
+ * eyes are closed. */
+static void paint_face(rgb *c, rgb color, float x, float y, float scale,
+                       float shut, float amount)
+{
+    float head = fabsf(hypotf(x, y) - 31) - 1.8f;
+    float eye = round_box(fabsf(x) - 11, y + 7, mix(6, 11, shut),
+                          mix(11, 3.2f, shut), mix(3, 1.6f, shut));
+    /* the lower part of a circle */
+    float mouth = ring(x, y - 1, 16, (float)M_PI / 2, .36f, 3.6f);
+    float d = fminf(fminf(head, eye), mouth);
+    paint(c, color, amount * clamp(.5f - d * scale));
+}
+
+/* Where the show is, and how far the ring turned and the eyes closed. */
+typedef struct {
+    float ms, turn, shut;
+    int face; /* a face instead of the USB stick */
+} moment;
+
+static void draw(uint32_t *pixels, int width, int height, float scale,
+                 moment at, int trusted)
+{
+    const float ms = at.ms, turn = at.turn;
     static const rgb black = {0.02f, 0.02f, 0.04f}, violet = {.71f, .61f, 1},
                      ice = {.56f, .88f, 1}, green = {.25f, .87f, .53f},
                      red = {1, .33f, .42f};
@@ -120,7 +153,6 @@ void popup_draw(uint32_t *pixels, int width, int height, float scale, float ms,
     float known = ease(ms, 1400, 1560); /* from checking to the verdict */
     float draw = ease(ms, VERDICT_MS, VERDICT_MS + 340);
     float pop = 1 + .07f * sinf((float)M_PI * clamp((ms - 1500) / 320));
-    float turn = ms / 1000 * 7;
     float part = mix(.28f, 1, known);
 
     for (int py = 0; py < height; py++) {
@@ -145,15 +177,12 @@ void popup_draw(uint32_t *pixels, int width, int height, float scale, float ms,
                 float d = ring(sx, sy, 50, turn, part, 5);
                 paint(&c, color, content * clamp(.5f - d * scale));
 
-                /* the USB stick, while checking */
-                float body = fabsf(round_box(x, y - 8, 30, 36, 6)) - 1.8f;
-                float plug = round_box(x, y + 17, 19, 15, 2);
-                float metal = fabsf(plug) - 1.8f;
-                float holes = fminf(round_box(x + 4, y + 17, 3, 4, 1),
-                                    round_box(x - 4, y + 17, 3, 4, 1));
-                d = fminf(fminf(body, metal), holes);
-                paint(&c, color, content * (1 - ease(ms, 1360, 1460)) *
-                                     clamp(.5f - d * scale));
+                /* what is being checked */
+                float checking = content * (1 - ease(ms, 1360, 1460));
+                if (at.face)
+                    paint_face(&c, color, x, y, scale, at.shut, checking);
+                else
+                    paint_stick(&c, color, x, y, scale, checking);
 
                 /* the verdict, drawn like with a pen */
                 if (trusted) {
@@ -177,6 +206,24 @@ void popup_draw(uint32_t *pixels, int width, int height, float scale, float ms,
             *out = a << 24 | r << 16 | g << 8 | b;
         }
     }
+}
+
+void popup_draw(uint32_t *pixels, int width, int height, float scale, float ms,
+                int trusted)
+{
+    draw(pixels, width, height, scale, (moment){.ms = ms, .turn = ms / 1000 * 7},
+         trusted);
+}
+
+void popup_draw_face(uint32_t *pixels, int width, int height, float scale,
+                     float ms, float looking, int trusted)
+{
+    /* It blinks slowly every two seconds, to show what the user has to do. */
+    float t = fmodf(looking, 2000);
+    float shut = ease(t, 1000, 1140) * (1 - ease(t, 1450, 1620));
+    draw(pixels, width, height, scale,
+         (moment){.ms = ms, .turn = (ms + looking) / 1000 * 5, .shut = shut,
+                  .face = 1}, trusted);
 }
 
 static double now_ms(void)
@@ -476,6 +523,88 @@ int popup_once(int trusted)
     int rc = play(x, trusted) != 0;
     x11_close(x);
     return rc;
+}
+
+/* ---- face unlock ----
+ *
+ * The popup is a program of its own, so that it can go on after enc has ended.
+ * It reads one byte from a pipe: whether the vault was opened. */
+
+int popup_face_begin(void)
+{
+    int p[2];
+    if (getenv("DISPLAY") == NULL || pipe2(p, O_CLOEXEC) != 0)
+        return -1;
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (fork() != 0) /* so that nobody has to wait for it */
+            _exit(0);
+        setsid();
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0 && dup2(p[0], STDIN_FILENO) >= 0 &&
+            dup2(null, STDOUT_FILENO) >= 0 && dup2(null, STDERR_FILENO) >= 0)
+            execl("/proc/self/exe", "enc", "popup", "face", (char *)NULL);
+        _exit(1);
+    }
+    close(p[0]);
+    if (pid > 0) {
+        waitpid(pid, NULL, 0);
+        return p[1];
+    }
+    close(p[1]);
+    return -1;
+}
+
+void popup_face_end(int popup, int opened)
+{
+    if (popup < 0)
+        return;
+    if (opened >= 0)
+        (void)!write(popup, opened ? "y" : "n", 1);
+    close(popup);
+}
+
+int popup_face(void)
+{
+    x11 *x = x11_open();
+    if (x == NULL)
+        return 1;
+    float scale = x11_scale(x);
+    int w = (int)(POPUP_WIDTH * scale), h = (int)(POPUP_HEIGHT * scale);
+    uint32_t *pixels = calloc((size_t)w * (size_t)h, sizeof *pixels);
+    int rc = pixels != NULL ? x11_window(x, w, h) : -1;
+    double start = now_ms(), at = 0, answered = 0; /* 0: not yet */
+    int opened = 0;
+    while (rc == 0) {
+        struct pollfd p = {.fd = STDIN_FILENO, .events = POLLIN};
+        /* not before the popup has opened up */
+        if (answered <= 0 && at >= POPUP_FACE_WAIT && poll(&p, 1, 0) > 0) {
+            char c;
+            if (read(STDIN_FILENO, &c, 1) != 1)
+                break; /* enc was stopped */
+            opened = c == 'y';
+            answered = at;
+            sound_play(opened, VERDICT_MS - POPUP_FACE_GO);
+        }
+        double looking = answered > 0 ? answered : at;
+        looking = looking > POPUP_FACE_WAIT ? looking - POPUP_FACE_WAIT : 0;
+        double ms = answered > 0           ? POPUP_FACE_GO + at - answered
+                    : at < POPUP_FACE_WAIT ? at
+                                           : POPUP_FACE_WAIT;
+        if (ms >= POPUP_MS)
+            break;
+        popup_draw_face(pixels, w, h, scale, (float)ms, (float)looking, opened);
+        rc = x11_show(x, pixels);
+        /* fewer pictures while waiting: the camera program is busy */
+        double next = at + 1000.0 / (ms == POPUP_FACE_WAIT ? 30 : 60);
+        sleep_ms(next - (now_ms() - start));
+        at = now_ms() - start;
+    }
+    if (rc == 0)
+        rc = x11_window_close(x);
+    free(pixels);
+    x11_close(x);
+    return rc != 0;
 }
 
 int popup_run(void)

@@ -45,6 +45,13 @@ bytes, without zero bytes. Names are not empty. Nothing may follow the last entr
 `enc.key` in the top folder, 56 bytes: `ENCUSBK1`, a random 16-byte id, and a
 random 32-byte key. It is not encrypted.
 
+## The face file (beta)
+
+`<vault>.face`, next to the vault, is what `systemd-creds encrypt --user
+--name=enc-face` makes of these 2616 bytes: `ENCFACE1`, a random 16-byte id, a
+random 32-byte key, and 5 face templates of 128 floats each. In the vault, the
+key has a normal slot of type 2.
+
 ## Version 1
 
 Still opened, and saved as version 2. A 64-byte header, then the encrypted

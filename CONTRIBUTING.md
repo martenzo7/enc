@@ -50,7 +50,8 @@ If you cannot run some of the tests, say which ones in the pull request.
 
 - C11, four spaces, in the style of the code around it.
 - No new dependencies without discussing them first. libsodium is the only
-  library.
+  library. The one exception is `enc-face`, an optional program that uses OpenCV
+  and is only built by `make face`. Keep OpenCV out of `enc` and `encd`.
 - Use libsodium for cryptography, never your own primitives.
 - Wipe passwords and keys with `sodium_memzero` when done, and never print or
   log them.
@@ -68,6 +69,7 @@ If you cannot run some of the tests, say which ones in the pull request.
 | `src/server.c`, `src/web.c` | the `encd` server and its web page |
 | `src/noise.c`, `src/net.c` | the encrypted connection |
 | `src/usb.c`, `src/popup.c` | USB keys and the popup |
+| `src/face.c`, `face/` | face unlock (beta) and its camera program |
 | `web/` | the files of the web page |
 | `tests/` | the tests |
 

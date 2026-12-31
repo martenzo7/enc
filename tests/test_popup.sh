@@ -98,6 +98,19 @@ P
 ok "the right sounds" python3 sounds.py
 ok "bad cookie" sh -c 'XAUTHORITY=/dev/null "$1/enc" popup test 2>&1 | grep "cannot use"' - "$bin"
 
+# face unlock: stays until it is told how it went, and goes if enc stops
+before=$(grep -c "^popup" x.log)
+started=$(date +%s%N)
+(sleep 2.5; printf y) | "$bin/enc" popup face
+ok "face, opened" lines $((before + 1)) "^popup"
+ok "then a green tick" sh -c 'grep "^popup" x.log | tail -1 | grep "no-clicks green$"'
+ok "not before the answer" test $((($(date +%s%N) - started) / 1000000)) -gt 3900
+printf n | "$bin/enc" popup face
+ok "face, not opened" sh -c 'grep "^popup" x.log | tail -1 | grep "no-clicks red$"'
+sleep 1.5 | "$bin/enc" popup face
+ok "no sign if enc stops" sh -c 'grep "^popup" x.log | tail -1 | grep "no-clicks$"'
+ok "three popups" lines $((before + 3)) "^popup"
+
 # on: runs by itself, and only once
 mkdir -p "$data"
 ENC_PASSWORD=x "$bin/enc" init "$data/my.vault" 2>/dev/null
@@ -108,28 +121,28 @@ ok "autostart file" grep -qF "Exec=\"$bin/enc\" popup" "$start"
 
 # a key for another vault, a damaged one, no key, and the right one
 { printf ENCUSBK1; head -c 48 /dev/urandom; } >stick/enc.key
-ok "a strange key: cross" lines 2 " red"
+ok "a strange key: cross" lines 3 " red"
 rm stick/enc.key
 sleep 3.5
 echo hello >stick/enc.key
-ok "a damaged key: cross" lines 3 " red"
+ok "a damaged key: cross" lines 4 " red"
 rm stick/enc.key
 touch stick/holiday.jpg
 sleep 3.5
-ok "an ordinary stick: nothing" lines 4 "^popup"
+ok "an ordinary stick: nothing" lines 7 "^popup"
 ENC_USB_DIR= ; export ENC_USB_DIR
 key=$(mktemp -p "$dir")
 if unshare -rm true 2>/dev/null; then
     # let "enc usb-add" make a real key, on a small memory disk
     ENC_PASSWORD=x unshare -rm sh -c 'mount -t tmpfs none /mnt && "$1/enc" usb-add "$2" /mnt && cat /mnt/enc.key >"$3"' - "$bin" "$data/my.vault" "$key" >add.log 2>&1
     cp "$key" stick/enc.key
-    ok "the right key: tick" lines 2 " green"
-    ok "one popup for each key" lines 5 "^popup"
+    ok "the right key: tick" lines 3 " green"
+    ok "one popup for each key" lines 8 "^popup"
 fi
 
 # off, and the end of the desktop session
 "$bin/enc" popup off 2>/dev/null
-ok "stopped" lines 4 closed
+ok "stopped" lines 7 closed
 ok "autostart file removed" no test -e "$start"
 ok "off again" "$bin/enc" popup off
 ok "on once more" "$bin/enc" popup on

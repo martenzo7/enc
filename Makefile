@@ -10,7 +10,7 @@ PREFIX  ?= $(HOME)/.local
 
 ENGINE = vault file
 NET    = noise net code
-SHARED = popup x11 sound files usb prompt generate term loading
+SHARED = face popup x11 sound files usb prompt generate term loading
 CLIENT = main tui remote $(SHARED) $(NET)
 SERVER = server web http store $(SHARED) $(NET)
 HDR    = include/enc.h $(wildcard src/*.h) build/words.h build/assets.h
@@ -71,7 +71,7 @@ build/fuzz: tests/fuzz.c src/vault.c build/san/file.o
 
 # Independent suites: "make -j4 test" runs them side by side.
 test: test-vault test-noise test-fuzz test-sync test-usb test-tui test-install \
-      test-web test-page test-popup
+      test-web test-page test-popup test-face
 
 test-vault: build/test_vault
 	./build/test_vault
@@ -87,6 +87,9 @@ test-sync: build/san/enc build/san/encd
 
 test-usb: build/san/enc build/san/encd
 	sh tests/test_usb.sh build/san
+
+test-face: build/san/enc
+	sh tests/test_face.sh build/san
 
 test-tui: build/san/enc build/san/encd
 	sh tests/test_tui.sh build/san
@@ -119,10 +122,50 @@ install: all
 	install -m 755 build/enc build/encd "$(DESTDIR)$(PREFIX)/bin"
 
 uninstall:
-	rm -f "$(DESTDIR)$(PREFIX)/bin/enc" "$(DESTDIR)$(PREFIX)/bin/encd"
+	rm -f "$(DESTDIR)$(PREFIX)/bin/enc" "$(DESTDIR)$(PREFIX)/bin/encd" \
+		"$(DESTDIR)$(PREFIX)/bin/enc-face"
+	rm -rf "$(DESTDIR)$(PREFIX)/share/enc/face-models"
 
 clean:
 	rm -rf build
 
-.PHONY: all install uninstall test test-vault test-noise test-fuzz test-sync test-usb test-tui test-install test-web test-page test-popup fuzz clean
+# ---- face unlock, a beta: only built when you ask for it ----
+# Needs a C++ compiler and OpenCV, on Debian: apt install g++ libopencv-dev
+
+CXX      ?= c++
+OPENCV   ?= -isystem /usr/include/opencv4
+CVLIBS   ?= -lopencv_objdetect -lopencv_dnn -lopencv_videoio -lopencv_imgproc \
+            -lopencv_core
+MODELS    = build/face-models
+ZOO       = https://github.com/opencv/opencv_zoo/raw/48b10fa505aeb51fbd127fc60a5c660040e823b7/models
+EYE       = https://storage.openvinotoolkit.org/repositories/open_model_zoo/public/2022.1
+
+face: build/enc build/enc-face $(MODELS)/yunet.onnx $(MODELS)/sface.onnx $(MODELS)/eye.onnx
+
+build/enc-face: face/enc-face.cpp src/face.h
+	mkdir -p build
+	$(CXX) -std=c++17 -Wall -Wextra $(CFLAGS) $(CPPFLAGS) $(OPENCV) -Isrc $< \
+		$(LDFLAGS) $(CVLIBS) -o $@
+
+$(MODELS)/yunet.onnx: URL = $(ZOO)/face_detection_yunet/face_detection_yunet_2023mar.onnx
+$(MODELS)/yunet.onnx: SUM = 8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4
+$(MODELS)/sface.onnx: URL = $(ZOO)/face_recognition_sface/face_recognition_sface_2021dec.onnx
+$(MODELS)/sface.onnx: SUM = 0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79
+$(MODELS)/eye.onnx: URL = $(EYE)/open-closed-eye-0001/open_closed_eye.onnx
+$(MODELS)/eye.onnx: SUM = 4daa100034482525a26c9afb9297c16580a531189e66e3d2b2ac7d32becfd593
+
+# A download only gets its real name once its hash is right.
+$(MODELS)/%.onnx:
+	mkdir -p $(MODELS)
+	curl -fsSL -o $@.part $(URL)
+	echo "$(SUM)  $@.part" | sha256sum -c - || { rm -f $@.part; exit 1; }
+	mv $@.part $@
+
+install-face: face install
+	install -d "$(DESTDIR)$(PREFIX)/bin" "$(DESTDIR)$(PREFIX)/share/enc/face-models"
+	install -m 755 build/enc-face "$(DESTDIR)$(PREFIX)/bin"
+	install -m 644 $(MODELS)/*.onnx "$(DESTDIR)$(PREFIX)/share/enc/face-models"
+
+.PHONY: face install-face
+.PHONY: all install uninstall test test-vault test-noise test-fuzz test-sync test-usb test-tui test-install test-web test-page test-popup test-face fuzz clean
 .SECONDARY:

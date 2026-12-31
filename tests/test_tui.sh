@@ -81,6 +81,17 @@ key Enter; sees "Master password:"; line "master pw"
 sees "3 of 3"
 sees "evil?[2Jname"
 
+# cancelling: Esc at once, q with Enter, and without a second question
+key q; sees "Vault locked."
+key Enter; sees "Master password:"; sees "to cancel"
+text "half a pass"; key Escape; sees "Cancelled."; sees "your secrets, your keys"
+key Enter; sees "Master password:"; line q
+sees "Cancelled."; sees "your secrets, your keys"
+key Enter; sees "Master password:"; line "master pw"
+sees "3 of 3"
+key a; sees "Name, for example"; key Escape
+sees "3 of 3"
+
 # search, show, hide, delete
 key /; text gith; sees "1 of 3"
 key Enter; key Enter

@@ -10,6 +10,7 @@
 #include <sys/resource.h>
 
 #include "enc.h"
+#include "face.h"
 #include "generate.h"
 #include "popup.h"
 #include "prompt.h"
@@ -42,12 +43,17 @@ static int usage(void)
           "       enc watch    <identity> <vault>  sync whenever the stick is\n"
           "                                        plugged in\n"
           "\n"
+          "BETA, weaker than a password: let your face open a vault here:\n"
+          "       enc face-add    <vault>\n"
+          "       enc face-remove <vault>\n"
+          "\n"
           "Show a sign at the top of the screen when a USB key is plugged in:\n"
           "       enc popup on | off               now and at every login\n"
           "       enc popup test                   just show what it looks like\n"
           "\n"
           "The master password comes from ENC_PASSWORD if it is set, then from\n"
-          "the USB stick if it is plugged in, otherwise enc asks for it.\n",
+          "the USB stick if it is plugged in, then your face if you set that\n"
+          "up, otherwise enc asks for it.\n",
           stderr);
     return 2;
 }
@@ -63,6 +69,7 @@ static int cmd_popup(const char *what)
            /* used by popup_sign() */
            : strcmp(what, "tick") == 0  ? popup_once(1)
            : strcmp(what, "cross") == 0 ? popup_once(0)
+           : strcmp(what, "face") == 0  ? popup_face() /* popup_face_begin() */
                                        : usage();
 }
 
@@ -173,14 +180,13 @@ static int cmd_remove(enc_vault *v, const char *name)
     return st == ENC_OK ? 0 : fail(st);
 }
 
-static int cmd_passwd(enc_vault *v, const char *unused)
+static int cmd_passwd(enc_vault *v, const char *path)
 {
-    (void)unused;
     char password[LINE_SIZE];
     int rc = 1;
     /* Always asked: ENC_PASSWORD is the old one. */
     if (ask_new_password(password, sizeof password) == 0) {
-        enc_status st = usb_change_password(v, password);
+        enc_status st = face_change_password(path, v, password);
         if (st == ENC_OK)
             st = enc_vault_save(v);
         rc = st == ENC_OK ? 0 : fail(st);
@@ -192,7 +198,8 @@ static int cmd_passwd(enc_vault *v, const char *unused)
     return rc;
 }
 
-/* Commands that work on an open vault, and whether they need a name. */
+/* Commands that work on an open vault, and whether they need a name. passwd
+ * gets the path of the vault instead. */
 static const struct {
     const char *name;
     int needs_entry;
@@ -214,10 +221,12 @@ static int run_on_vault(int argc, char *argv[])
     login l = {0};
     enc_vault *v = NULL;
     int rc = 1;
-    enc_status st = open_vault(argv[2], &l, &v);
+    int passwd = COMMANDS[i].run == cmd_passwd;
+    enc_status st = passwd ? open_vault_no_face(argv[2], &l, &v)
+                           : open_vault(argv[2], &l, &v);
     sodium_memzero(&l, sizeof l);
     if (st == ENC_OK)
-        rc = COMMANDS[i].run(v, argc > 3 ? argv[3] : NULL);
+        rc = COMMANDS[i].run(v, passwd ? argv[2] : argc > 3 ? argv[3] : NULL);
     enc_vault_close(v);
     return rc;
 }
@@ -257,6 +266,10 @@ int main(int argc, char *argv[])
         rc = cmd_usb(argv[2], argv[3]);
     else if (strcmp(cmd, "usb-remove") == 0 && argc == 3)
         rc = cmd_usb(argv[2], NULL);
+    else if (strcmp(cmd, "face-add") == 0 && argc == 3)
+        rc = with_login(face_add, argv[2]);
+    else if (strcmp(cmd, "face-remove") == 0 && argc == 3)
+        rc = with_login(face_remove, argv[2]);
     else if (argc >= 3)
         rc = run_on_vault(argc, argv);
     else

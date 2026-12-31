@@ -2,6 +2,7 @@
  * usage: test_popup [folder for pictures] */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "popup.h"
 
@@ -35,11 +36,11 @@ static counts count(const uint32_t *p, int n)
 }
 
 /* A picture on a grey background, as a PPM file. */
-static void save(const char *dir, int trusted, int ms, const uint32_t *p, int w,
-                 int h)
+static void save(const char *dir, const char *name, int trusted, int ms,
+                 const uint32_t *p, int w, int h)
 {
     char path[512];
-    snprintf(path, sizeof path, "%s/popup-%d-%04d.ppm", dir, trusted, ms);
+    snprintf(path, sizeof path, "%s/%s-%d-%04d.ppm", dir, name, trusted, ms);
     FILE *f = fopen(path, "wb");
     if (f == NULL)
         return;
@@ -70,7 +71,7 @@ int main(int argc, char *argv[])
                 for (int x = 0; x < w; x++)
                     cut += p[(h - 1) * w + x] != 0;
                 if (argc > 1 && s == 0 && ms % 100 == 0)
-                    save(argv[1], trusted, ms, p, w, h);
+                    save(argv[1], "popup", trusted, ms, p, w, h);
             }
             check(broken == 0, "valid colours");
             check(cut == 0, "stays inside its window");
@@ -87,6 +88,35 @@ int main(int argc, char *argv[])
             check(trusted ? c.green > n / 50 && c.red == 0
                           : c.red > n / 50 && c.green == 0,
                   "the right verdict");
+
+            /* the face: waiting, with its eyes open and closed, then the end */
+            int bad = 0;
+            for (int t = 0; t <= 4000; t += 50) {
+                popup_draw_face(p, w, h, SCALES[s], POPUP_FACE_WAIT, (float)t,
+                                trusted);
+                c = count(p, n);
+                bad += c.broken + c.green + c.red;
+                if (argc > 1 && s == 2 && t % 100 == 0)
+                    save(argv[1], "face", trusted, t, p, w, h);
+            }
+            check(bad == 0, "the face shows no verdict while waiting");
+            popup_draw_face(p, w, h, SCALES[s], POPUP_FACE_WAIT, 500, trusted);
+            uint32_t *open = malloc((size_t)n * sizeof *p);
+            if (open == NULL)
+                return 1;
+            memcpy(open, p, (size_t)n * sizeof *p);
+            popup_draw_face(p, w, h, SCALES[s], POPUP_FACE_WAIT, 1300, trusted);
+            int left = 0; /* pixels of the eyes, inside the ring */
+            for (int y = h * 3 / 10; y < h / 2; y++)
+                for (int x = w * 4 / 10; x < w * 6 / 10; x++)
+                    left += open[y * w + x] != p[y * w + x];
+            check(left > 50, "the face blinks");
+            free(open);
+            popup_draw_face(p, w, h, SCALES[s], 2100, 3000, trusted);
+            c = count(p, n);
+            check(trusted ? c.green > n / 50 && c.red == 0
+                          : c.red > n / 50 && c.green == 0,
+                  "the right verdict after the face");
         }
         free(p);
     }

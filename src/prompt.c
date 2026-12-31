@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "face.h"
 #include "loading.h"
 #include "term.h"
 #include "usb.h"
@@ -25,13 +26,37 @@ int fail(enc_status st)
     return 1;
 }
 
+static int cancelled, hinted;
+
+void ask_start(void)
+{
+    cancelled = hinted = 0;
+}
+
+int ask_cancelled(void)
+{
+    return cancelled;
+}
+
+void ask_set_cancelled(void)
+{
+    cancelled = 1;
+}
+
+static int cancel(void)
+{
+    cancelled = 1;
+    tcflush(STDIN_FILENO, TCIFLUSH); /* the rest of an arrow key */
+    return -1;
+}
+
 /* Read one line from the keyboard (or a pipe) without the newline.
  * One byte at a time with read(), because stdio would keep its own copy of
  * the password in a buffer we cannot wipe. Returns 0 on success. */
 static int read_line(char *buf, size_t size)
 {
     size_t len = 0;
-    int too_long = 0;
+    int too_long = 0, terminal = isatty(STDIN_FILENO);
     for (;;) {
         char c;
         ssize_t n = read(STDIN_FILENO, &c, 1);
@@ -43,6 +68,8 @@ static int read_line(char *buf, size_t size)
         }
         if (n == 0 || c == '\n')
             break;
+        if (terminal && c == 27)
+            return cancel();
         if (len + 1 < size)
             buf[len++] = c;
         else
@@ -53,6 +80,8 @@ static int read_line(char *buf, size_t size)
         fputs("enc: input is too long\n", stderr);
         return -1;
     }
+    if (terminal && strcmp(buf, "q") == 0)
+        return cancel();
     return 0;
 }
 
@@ -109,6 +138,9 @@ static int ask_or_stick(const char *question, int hidden, char *buf,
         return -1;
     }
 
+    if (!hinted && isatty(STDIN_FILENO) && isatty(STDERR_FILENO))
+        fputs("  (to cancel: Esc, or q and Enter)\n", stderr);
+    hinted = 1;
     fputs(question, stderr);
     int rc = sticks != NULL ? wait_for_stick(sticks) : wait_for_input();
     if (rc == 0)
@@ -117,6 +149,8 @@ static int ask_or_stick(const char *question, int hidden, char *buf,
     if (h.active)
         fputc('\n', stderr);
     term_unhide(&h);
+    if (rc < 0 && cancelled)
+        fputs(hidden ? "Cancelled.\n" : "\nCancelled.\n", stderr);
     return rc;
 }
 
@@ -224,18 +258,47 @@ static enc_status try_stick(const char *path, enc_vault **out)
     return a.st;
 }
 
+typedef struct {
+    const char *path, *why;
+    enc_vault **out;
+    enc_status st;
+} face_attempt;
+
+static void run_face(void *ctx)
+{
+    face_attempt *a = ctx;
+    a->st = face_open(a->path, a->out, &a->why);
+}
+
+static enc_status try_face(const char *path, enc_vault **out)
+{
+    face_attempt a = {.path = path, .out = out};
+    if (loading_run_until("Look at the camera and blink slowly (q: cancel)",
+                          run_face, &a, face_stop) && a.st != ENC_OK) {
+        cancelled = 1;
+        fputs("Cancelled.\n", stderr);
+        return a.st;
+    }
+    if (a.st == ENC_OK)
+        loading_done("Unlocked with your face (beta)");
+    else
+        fprintf(stderr, "Face unlock: %s.\n", a.why);
+    return a.st;
+}
+
 static enc_status open_any(const char *path, login *l, enc_vault **out,
-                           int allow_stick)
+                           int allow_stick, int allow_face)
 {
     enc_status st;
     size_t sticks = 0;
     *out = NULL;
+    l->by_face = 0;
     if (access(path, R_OK) != 0) /* say so before asking for a password */
         return report(path, ENC_ERR_IO);
 
     const char *set = getenv("ENC_PASSWORD");
     if (set != NULL && set[0] != '\0')
-        allow_stick = 0;
+        allow_stick = allow_face = 0;
     if (allow_stick && (sticks = usb_count()) > 0) {
         st = try_stick(path, out);
         if (st != ENC_ERR_NOTFOUND)
@@ -247,6 +310,15 @@ static enc_status open_any(const char *path, login *l, enc_vault **out,
             return report(path, st);
         fprintf(stderr, "%s has a different password.\n", path);
     }
+
+    /* Not in scripts: there nobody expects the camera to turn on. */
+    if (allow_face && isatty(STDIN_FILENO) && isatty(STDERR_FILENO) &&
+        face_ready(path) && try_face(path, out) == ENC_OK) {
+        l->by_face = 1;
+        return ENC_OK;
+    }
+    if (cancelled)
+        return ENC_ERR_INVALID;
 
     int env = from_environment(l->password, sizeof l->password);
     if (env < 0)
@@ -268,10 +340,15 @@ static enc_status open_any(const char *path, login *l, enc_vault **out,
 
 enc_status open_with_password(const char *path, login *l, enc_vault **out)
 {
-    return open_any(path, l, out, 0);
+    return open_any(path, l, out, 0, 0);
 }
 
 enc_status open_vault(const char *path, login *l, enc_vault **out)
 {
-    return open_any(path, l, out, 1);
+    return open_any(path, l, out, 1, 1);
+}
+
+enc_status open_vault_no_face(const char *path, login *l, enc_vault **out)
+{
+    return open_any(path, l, out, 1, 0);
 }

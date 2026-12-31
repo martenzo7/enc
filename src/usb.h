@@ -44,8 +44,12 @@ typedef struct {
 int usb_pulled(usb_guard *g, const enc_vault *v);
 
 /* Change the password, keeping the sticks that are plugged in. Sticks that are
- * not plugged in stop working, and the user is told. Does not save. */
-enc_status usb_change_password(enc_vault *v, const char *password);
+ * not plugged in stop working, and the user is told. Does not save.
+ * other_id is a key of this vault that is not a stick, or NULL. It is kept if
+ * other_key is given too, and stops working if that is NULL. */
+enc_status usb_change_password(enc_vault *v, const char *password,
+                               const unsigned char *other_id,
+                               const unsigned char *other_key);
 
 /* Wait until something is mounted or unmounted, or a few seconds pass.
  * Open the handle before looking for the stick, so no change is missed.

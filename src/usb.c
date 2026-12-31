@@ -13,6 +13,7 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 
+#include "face.h"
 #include "file.h"
 #include "prompt.h"
 
@@ -283,7 +284,7 @@ int usb_add(const char *path, const char *dir, login *l)
     if (check_folder(path, dir) != 0)
         return 1;
 
-    if (open_vault(path, l, &v) == ENC_OK && prepare_stick(dir, &s) == 0) {
+    if (open_vault_no_face(path, l, &v) == ENC_OK && prepare_stick(dir, &s) == 0) {
         enc_status st = enc_vault_add_key(v, s.id, s.key);
         if (st == ENC_ERR_EXISTS) {
             fputs("That stick already opens this vault.\n", stderr);
@@ -319,15 +320,19 @@ int usb_remove(const char *path, login *l)
                 st = enc_vault_save(v);
             rc = st == ENC_OK ? 0 : fail(st);
         }
-        if (rc == 0)
+        if (rc == 0) {
+            face_forget(path); /* that key is gone too */
             fprintf(stderr, "Only the password opens %s now. Older copies "
                     "still open with the stick.\n", path);
+        }
     }
     enc_vault_close(v);
     return rc;
 }
 
-enc_status usb_change_password(enc_vault *v, const char *password)
+enc_status usb_change_password(enc_vault *v, const char *password,
+                               const unsigned char *other_id,
+                               const unsigned char *other_key)
 {
     stick found[USB_MAX_STICKS];
     int keep[USB_MAX_STICKS];
@@ -340,6 +345,11 @@ enc_status usb_change_password(enc_vault *v, const char *password)
         if (keep[i] && !enc_vault_has_key(v, found[i].id))
             st = enc_vault_add_key(v, found[i].id, found[i].key);
     sodium_memzero(found, sizeof found);
+
+    if (other_id != NULL && other_key == NULL)
+        before--; /* meant to go, so it is not a forgotten stick */
+    else if (other_id != NULL && st == ENC_OK)
+        st = enc_vault_add_key(v, other_id, other_key);
 
     if (st == ENC_OK && enc_vault_key_count(v) < before)
         fprintf(stderr, "%zu USB key(s) not plugged in will stop working. Use "

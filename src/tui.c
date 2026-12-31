@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "enc.h"
+#include "face.h"
 #include "files.h"
 #include "generate.h"
 #include "popup.h"
@@ -35,9 +36,26 @@ static void say(color c, const char *text)
     message_color = c;
 }
 
+/* A plain screen for questions, and the end of it. */
+static void plain(const char *heading)
+{
+    ask_start();
+    term_plain(heading);
+}
+
+static void pause_unless_cancelled(void)
+{
+    if (ask_cancelled())
+        say(C_TEXT, "Cancelled.");
+    else
+        term_pause();
+}
+
 static void report(int rc, const char *success)
 {
-    if (rc == 0)
+    if (ask_cancelled())
+        say(C_TEXT, "Cancelled.");
+    else if (rc == 0)
         say(C_GOOD, success);
     else
         say(C_BAD, "That did not work.");
@@ -190,7 +208,7 @@ static int add_entry(enc_vault *v)
 {
     char name[LINE_SIZE], user[LINE_SIZE], secret[LINE_SIZE];
     int rc = 0;
-    term_plain("New entry");
+    plain("New entry");
     if (ask("  Name, for example github: ", 0, name, sizeof name) == 0 &&
         name[0] != '\0') {
         if (enc_vault_find(v, name) != NULL) {
@@ -416,14 +434,14 @@ static void do_open(void)
         return;
     login l = {0};
     enc_vault *v;
-    term_plain("Open vault");
+    plain("Open vault");
     on_stick_tried(popup_sign);
     enc_status st = open_vault(path, &l, &v);
     on_stick_tried(NULL);
-    int with_stick = !l.known; /* no password was needed */
+    int with_stick = !l.known && !l.by_face; /* no password was needed */
     sodium_memzero(&l, sizeof l);
     if (st != ENC_OK)
-        term_pause();
+        pause_unless_cancelled();
     term_raw();
     if (st == ENC_OK)
         browse(path, v, with_stick);
@@ -436,7 +454,7 @@ static void do_create(void)
     enc_vault *v = NULL;
     int ok = 0;
 
-    term_plain("Create a new vault");
+    plain("Create a new vault");
     if (ask("  Name (empty = my): ", 0, name, sizeof name) != 0)
         goto done;
     if (name[0] == '\0')
@@ -468,7 +486,7 @@ done:
     sodium_memzero(password, sizeof password);
     sodium_memzero(idea, sizeof idea);
     if (!ok)
-        term_pause();
+        pause_unless_cancelled();
     term_raw();
     if (ok)
         browse(path, v, 0);
@@ -488,7 +506,7 @@ static void do_login(void)
         snprintf(path, sizeof path, "%s/device.id", data_dir);
     }
 
-    term_plain("Log in to a server");
+    plain("Log in to a server");
     if (n > 0) {
         rc = remote_pubkey(path, &l);
     } else {
@@ -510,7 +528,7 @@ static void do_login(void)
     }
     sodium_memzero(&l, sizeof l);
     if (rc != 0)
-        term_pause();
+        pause_unless_cancelled();
     term_raw();
     report(rc, "Server saved. Choose Sync to connect.");
 }
@@ -534,9 +552,9 @@ static void do_sync(void)
     } else { /* a new device: fetch the vault */
         snprintf(vault, sizeof vault, "%s/my.vault", data_dir);
     }
-    term_plain("Sync");
+    plain("Sync");
     int rc = remote_sync(id, vault);
-    term_pause();
+    pause_unless_cancelled();
     term_raw();
     report(rc, "Synced with the server.");
 }
@@ -581,35 +599,62 @@ static void do_usb(void)
             return;
     }
     login l = {0};
-    term_plain("USB key");
+    plain("USB key");
     int rc = action == 0 ? usb_add(path, dirs[stick], &l) : usb_remove(path, &l);
     sodium_memzero(&l, sizeof l);
-    term_pause();
+    pause_unless_cancelled();
     term_raw();
     report(rc, action == 0 ? "The stick is ready." : "Sticks removed.");
+}
+
+static void do_face(void)
+{
+    static const item what[] = {
+        {"Let my face open it", "beta: weaker than the password"},
+        {"Remove my face", "from this vault"},
+    };
+    char path[PATH_SIZE];
+    if (find_files(".vault") == 0) {
+        say(C_BAD, "No vault yet. Create one first.");
+        return;
+    }
+    const char *chosen = pick("Face unlock for which vault?", ".vault");
+    if (chosen == NULL)
+        return;
+    snprintf(path, sizeof path, "%s", chosen);
+    int action = menu("Face unlock (beta)", what, 2, 0);
+    if (action < 0)
+        return;
+    login l = {0};
+    plain("Face unlock (beta)");
+    int rc = action == 0 ? face_add(path, &l) : face_remove(path, &l);
+    sodium_memzero(&l, sizeof l);
+    pause_unless_cancelled();
+    term_raw();
+    report(rc, action == 0 ? "Your face opens it now." : "Face removed.");
 }
 
 static void do_generate(void)
 {
     char text[GENERATE_SIZE];
-    term_plain("A strong password");
+    plain("A strong password");
     generate_words(text, DEFAULT_WORDS);
     fprintf(stderr, "  %s\n", text);
     sodium_memzero(text, sizeof text);
-    term_pause();
+    pause_unless_cancelled();
     term_raw();
 }
 
 static void do_popup(void)
 {
     int on = popup_is_on();
-    term_plain("USB popup");
+    plain("USB popup");
     int rc = on ? popup_off() : popup_on();
     if (rc == 0 && !on)
         fputs("\nPlug in your USB key to see it. A green tick means that it "
               "opens\none of your vaults, a red cross that it does not.\n",
               stderr);
-    term_pause();
+    pause_unless_cancelled();
     term_raw();
     report(rc, on ? "The popup is off." : "The popup is on.");
 }
@@ -631,11 +676,12 @@ int tui_run(void)
         {"USB key", "open a vault with a stick"},
         {"Generate a password", "eight random words"},
         {"USB popup on or off", "a sign when a key is plugged in"},
+        {"Face unlock (beta)", "open a vault with the camera"},
         {"Quit", ""},
     };
     static void (*const run[])(void) = {do_open, do_create, do_login,
                                         do_sync, do_usb,    do_generate,
-                                        do_popup};
+                                        do_popup, do_face};
     if (sodium_init() < 0)
         return fail(ENC_ERR_CRYPTO);
     if (files_init() != 0) {
@@ -648,9 +694,9 @@ int tui_run(void)
     }
     int chosen = find_files(".vault") > 0 ? 0 : 1;
     for (;;) {
-        chosen = menu(NULL, home, 8, chosen);
+        chosen = menu(NULL, home, 9, chosen);
         message[0] = '\0';
-        if (chosen < 0 || chosen == 7)
+        if (chosen < 0 || chosen == 8)
             break;
         run[chosen]();
         if (chosen == 1 && find_files(".vault") > 0)
